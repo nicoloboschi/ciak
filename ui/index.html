@@ -203,6 +203,8 @@ body.nosidebar #pickBar{left:50%}
 #shotEditor[open]{animation:pop .3s var(--spring)}
 .sheet-preview{background:var(--group);padding:18px;display:grid;place-items:center}
 #shotPreview{display:block;max-width:100%;max-height:58vh;object-fit:contain;border-radius:4px}
+#shotCanvasWrap{position:relative}#shotCanvas{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
+#shotColors button{width:24px;padding:0}#shotColors i{display:block;width:12px;height:12px;margin:auto;border-radius:50%;box-shadow:0 0 0 .5px #0006}
 .sheet-controls{padding:14px 18px 16px;display:grid;gap:12px}
 .sheet-controls .rowline{padding:0;min-height:0;border:0;justify-content:flex-start}
 .sheet-controls .rowline>span:first-child{width:84px;color:var(--secondary)}
@@ -360,10 +362,12 @@ audio{width:100%;height:32px}.say{display:flex;gap:8px;margin-top:10px}.say inpu
     <div class="page"><div id="shots"></div></div>
     <div id="pickBar" hidden><span id="pickText"></span><button id="pickClear">Cancel</button><button class="primary" id="pickDo"></button></div>
     <dialog id="shotEditor">
-      <div class="sheet-preview"><img id="shotPreview" alt=""></div>
+      <div class="sheet-preview"><div id="shotCanvasWrap"><img id="shotPreview" alt=""><canvas id="shotCanvas"></canvas></div></div>
       <div class="sheet-controls">
         <div class="rowline"><span>Background</span><div class="backgrounds" id="shotEditBackgrounds"></div></div>
         <div class="rowline"><span>Padding</span><div class="seg" id="shotEditPadding"></div></div>
+        <div class="rowline" id="shotDrawRow"><span>Pencil</span><div class="seg" id="shotColors"></div>
+          <div class="seg"><button id="shotUndo" title="Undo the last line (⌘Z)">Back</button><button id="shotRedo" title="Bring it again (⇧⌘Z)">Forward</button><button id="shotOriginal" title="Remove all drawing (Back brings it again)">Original</button></div></div>
         <div class="rowline" id="shotLayoutRow"><span>Layout</span><div class="seg" id="shotEditLayout"></div></div>
         <div class="sheet-foot"><span class="muted" id="shotEditState"></span><button id="shotEditMore" hidden title="Pick more shots to add to this collage">Add More…</button><button class="primary" id="shotEditClose">Done</button></div>
       </div></dialog>
@@ -844,8 +848,13 @@ async function framing(name, change = {}) {
   $('shotEditState').textContent = Object.keys(change).length ? 'Framing…' : '';
   if (!$('shotEditor').open) $('shotEditor').showModal();
   try {
+    if (!Object.keys(change).length) drawStates = null;  // opening it: back/forward start from the saved drawing
     const result = await api('shot-edit', {name, ...change});
     if (editing !== name) return;
+    // Pencil: on the shot only (not a collage). Back/forward walk the drawings saved so far; Original is an empty one.
+    $('shotDrawRow').hidden = !!result.layout || !result.box;
+    if (!drawStates) { drawStates = [result.drawing || []]; drawAt = 0; }
+    drawBox = result; showDrawButtons();
     $('shotPreview').src = '/shot?token=' + token + '&name=' + encodeURIComponent(name) + '&t=' + Date.now();
     paddingSwitch($('shotEditPadding'), result.padding, padding => editShot(name, {padding}));
     swatches($('shotEditBackgrounds'), shotChoices, result.background, background => editShot(name, {background}));
@@ -863,6 +872,64 @@ async function framing(name, change = {}) {
   } catch (failure) { $('shotEditState').textContent = ''; toast(failure.message); }
 }
 $('shotEditClose').onclick = () => $('shotEditor').close();
+let drawStates = null, drawAt = 0, drawBox = null, drawColor = '#ff3b30', drawLine = null;
+const pencilColors = {'#ff3b30': 'Red', '#ffcc00': 'Yellow', '#34c759': 'Green', '#007aff': 'Blue', '#ffffff': 'White', '#000000': 'Black'};
+function showDrawButtons() {
+  $('shotColors').replaceChildren(...Object.entries(pencilColors).map(([color, label]) => {
+    const button = make('button', color === drawColor ? 'on' : ''); button.title = label;
+    const dot = make('i'); dot.style.background = color; button.append(dot);
+    button.onclick = () => { drawColor = color; showDrawButtons(); };
+    return button;
+  }));
+  $('shotUndo').disabled = drawAt === 0; $('shotRedo').disabled = drawAt === drawStates.length - 1;
+  $('shotOriginal').disabled = !drawStates[drawAt].length;
+}
+// The lines not in the picture yet: the canvas shows them over the preview until the framed shot comes back.
+function paintLines() {
+  const canvas = $('shotCanvas'), image = $('shotPreview'), context = canvas.getContext('2d');
+  [canvas.width, canvas.height] = [image.naturalWidth, image.naturalHeight];
+  if (!drawBox?.box) return;
+  const {box, size} = drawBox, scale = box.width / size[0];
+  for (const line of [...drawing ? drawStates[drawAt] : [], ...drawLine ? [drawLine] : []]) {
+    context.strokeStyle = line.color; context.lineWidth = line.width * scale; context.lineCap = context.lineJoin = 'round';
+    context.beginPath();
+    line.points.forEach(([x, y], index) => context[index ? 'lineTo' : 'moveTo'](box.x + x * scale, box.y + y * scale));
+    if (line.points.length === 1) context.lineTo(box.x + line.points[0][0] * scale + 0.01, box.y + line.points[0][1] * scale);
+    context.stroke();
+  }
+}
+let drawing = 0;  // drawings sent and not framed yet
+const saveDrawing = states => { drawStates = states; drawing++; showDrawButtons(); paintLines(); editShot(editing, {drawing: drawStates[drawAt]}).finally(() => drawing--); };
+$('shotPreview').onload = () => paintLines();
+const shotPoint = event => {
+  const rect = $('shotCanvas').getBoundingClientRect(), {box, size} = drawBox, scale = box.width / size[0];
+  const [x, y] = [(event.clientX - rect.left) * $('shotCanvas').width / rect.width, (event.clientY - rect.top) * $('shotCanvas').height / rect.height];
+  return [Math.round((x - box.x) / scale), Math.round((y - box.y) / scale)];
+};
+$('shotCanvas').onpointerdown = event => {
+  if ($('shotDrawRow').hidden || !drawBox?.box) return;
+  $('shotCanvas').setPointerCapture(event.pointerId);
+  drawLine = {color: drawColor, width: Math.max(4, Math.round(Math.max(...drawBox.size) * 0.006)), points: [shotPoint(event)]};
+  paintLines();
+};
+$('shotCanvas').onpointermove = event => {
+  if (!drawLine) return;
+  const point = shotPoint(event), last = drawLine.points.at(-1);
+  if (Math.hypot(point[0] - last[0], point[1] - last[1]) >= 2) { drawLine.points.push(point); paintLines(); }
+};
+$('shotCanvas').onpointerup = () => {
+  if (!drawLine) return;
+  const line = drawLine; drawLine = null;
+  const states = [...drawStates.slice(0, drawAt + 1), [...drawStates[drawAt], line]]; drawAt++;
+  saveDrawing(states);
+};
+$('shotUndo').onclick = () => { if (drawAt > 0) { drawAt--; saveDrawing(drawStates); } };
+$('shotRedo').onclick = () => { if (drawAt < drawStates.length - 1) { drawAt++; saveDrawing(drawStates); } };
+$('shotOriginal').onclick = () => { const states = [...drawStates.slice(0, drawAt + 1), []]; drawAt++; saveDrawing(states); };
+$('shotEditor').addEventListener('keydown', event => {
+  if (!event.metaKey || event.key.toLowerCase() !== 'z' || $('shotDrawRow').hidden) return;
+  event.preventDefault(); $(event.shiftKey ? 'shotRedo' : 'shotUndo').click();
+});
 // Select (like Photos): a click on a picture picks it, numbered in the order picked; the bar at the bottom makes
 // the collage. The ✓ on a picture also starts it. adding: a collage that gets the picked ones (Add More… in its editor).
 let picked = [], adding = null, selecting = false;
