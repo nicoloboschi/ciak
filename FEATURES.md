@@ -67,6 +67,7 @@ Status: ✅ done and tested · 🧪 built, not yet tested · ⬜ not started
 
 - 🧪 Cut silences, driven by the audio (`--cut-silence`)
 - ✅ Cut idle time: still picture, no voice, no clicks or typing (`--cut-idle`, for agent recordings)
+- ✅ Quick cuts in the panel: the Cut tab shows the recording on a bar; drag to pick a part, Cut (or Delete) removes it, click a striped part to bring it back, Undo all cuts (`ciak project edit --restore start,end`)
 - ⬜ Cut filler words, driven by the transcript
 - ⬜ Cut by text: delete a sentence from the transcript, it's gone from the video
 - ✅ Auto-zoom on marks; close actions pan instead of zooming out and in; gentle (≤ 1.3x) and it lets go between actions over 2.5 s apart

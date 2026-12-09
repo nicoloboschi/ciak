@@ -137,6 +137,14 @@ fieldset{border:0;padding:0;margin:0;min-width:0}
 .player.preview{aspect-ratio:auto;max-height:none;overflow:hidden;background:var(--group)}
 .banner{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--secondary);margin:10px 0 0}.banner:empty{display:none}
 .banner.rendering::before{content:"";width:60px;height:8px;border-radius:2px;flex:none;background:repeating-linear-gradient(-55deg,var(--warn) 0 5px,transparent 5px 10px);background-size:12.2px 8px;animation:slide .8s linear infinite}
+.cut-view{position:relative}.cut-badge{display:none;position:absolute;top:12px;left:12px;background:#000a;color:#fff;border-radius:6px;padding:3px 8px;font-size:12px}
+#cutBox.inside .cut-badge{display:block}#cutBox.inside video{opacity:.55}
+.cutbar{position:relative;height:44px;margin-top:12px;border-radius:8px;background:repeating-linear-gradient(-45deg,var(--fill),var(--fill) 6px,var(--fill2) 6px,var(--fill2) 12px);cursor:crosshair;touch-action:none;user-select:none}
+.cutbar .kept{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--label) 22%,var(--window));border-radius:4px;pointer-events:none}
+.cutbar .gone{position:absolute;top:0;bottom:0;cursor:pointer}.cutbar .gone:hover{outline:2px solid var(--accent);outline-offset:-2px;border-radius:4px}
+#cutSel{position:absolute;top:-3px;bottom:-3px;border:2px solid var(--accent);background:var(--select);border-radius:6px;pointer-events:none}
+#cutHead{position:absolute;top:-6px;bottom:-6px;width:2px;margin-left:-1px;background:var(--label);pointer-events:none}
+.cut-actions{display:flex;align-items:center;gap:8px;margin-top:10px;min-height:30px}.cut-actions .spacer{flex:1}
 .facts{display:flex;flex-wrap:wrap;gap:12px 32px;margin:20px 2px 0}.facts div{display:flex;flex-direction:column-reverse}
 .facts dt{color:var(--secondary);font-size:12px}.facts dd{margin:0;font-size:17px;font-weight:500;font-variant-numeric:tabular-nums}
 .inspector{position:sticky;top:72px}
@@ -314,9 +322,16 @@ audio{width:100%;height:32px}.say{display:flex;gap:8px;margin-top:10px}.say inpu
       <div id="made">
         <div class="studio">
           <div>
-            <div class="viewer-top"><div class="seg" id="seg"><button data-show="final">Exported Video</button><button data-show="live">Live Preview</button></div></div>
+            <div class="viewer-top"><div class="seg" id="seg"><button data-show="final">Exported Video</button><button data-show="live">Live Preview</button><button data-show="cut">Cut</button></div></div>
             <video class="player" id="player" controls playsinline></video>
             <div class="player preview" id="preview" hidden></div>
+            <!-- Cut: the whole recording on a bar. Drag over it to pick a part, Cut removes it; a striped part is cut, click it to bring it back. -->
+            <div id="cutBox" hidden>
+              <div class="cut-view"><video class="player" id="cutVideo" controls playsinline></video><span class="cut-badge">Cut from the video</span></div>
+              <div class="cutbar" id="cutBar"><div id="cutSel" hidden></div><div id="cutHead"></div></div>
+              <div class="cut-actions"><span class="muted" id="cutInfo"></span><span class="spacer"></span>
+                <button class="plain" id="cutAll">Undo all cuts</button><button class="primary" id="cutButton" hidden>Cut</button></div>
+            </div>
             <div class="banner" id="banner"></div>
             <dl class="facts" id="facts"></dl>
           </div>
@@ -628,14 +643,16 @@ async function refresh() {
 // The exported file, or the live preview: the edit drawn in the page from the project (30 fps), so a switch shows at once.
 let shown = null, previewEdited = null;
 function viewer(project) {
-  if (!shown || !project.final) shown = project.final && project.state !== 'rendering' ? 'final' : 'live';
-  $('player').hidden = shown !== 'final'; $('preview').hidden = shown !== 'live';
+  if (!shown || shown === 'final' && !project.final) shown = project.final && project.state !== 'rendering' ? 'final' : 'live';
+  $('player').hidden = shown !== 'final'; $('preview').hidden = shown !== 'live'; $('cutBox').hidden = shown !== 'cut';
   for (const button of $('seg').children) { button.classList.toggle('on', button.dataset.show === shown); button.disabled = button.dataset.show === 'final' ? !project.final : !project.recording; }
+  showCuts(project);
+  if (shown !== 'cut') $('cutVideo').pause();
   $('finalTitle').hidden = $('finalFile').closest('.group').hidden = !project.final;
   if (project.final) { $('finalName').textContent = project.final.output.split('/').pop(); $('finalName').title = project.final.output; }
-  if (shown === 'final') { window.ciakPreviewPause?.(); previewEdited = null; return; }
+  if (shown !== 'live') { window.ciakPreviewPause?.(); previewEdited = null; if (shown === 'final') return; }
   $('player').pause();
-  if (project.recording && previewEdited !== project.id + project.edited) { previewEdited = project.id + project.edited; livePreview(project.id).catch(failure => toast('Live preview: ' + failure.message)); }
+  if (shown === 'live' && project.recording && previewEdited !== project.id + project.edited) { previewEdited = project.id + project.edited; livePreview(project.id).catch(failure => toast('Live preview: ' + failure.message)); }
 }
 async function livePreview(id) {
   if (!window.ciakPreview) await new Promise((loaded, failed) => document.head.append(Object.assign(document.createElement('script'), {src: '/preview.js?token=' + token, onload: loaded, onerror: () => failed(new Error('could not load'))})));
@@ -644,6 +661,73 @@ async function livePreview(id) {
 }
 for (const button of $('seg').children) button.onclick = () => { shown = button.dataset.show; viewer(current); };
 $('copyVideo').onclick = () => api('copy-video', {id: current.id}).then(() => { $('copyVideo').textContent = 'Copied'; setTimeout(() => $('copyVideo').textContent = 'Copy', 2000); }).catch(failure => toast(failure.message));
+// Cut: drag over the bar to pick a part (the video follows the pointer), then Cut (or Delete). Striped parts are cut
+// already: click one to pick it, then Bring Back. Times are the recording's own seconds, as in `ciak project edit --cut`.
+let cutPick = null;
+const exact = t => Math.floor(t / 60) + ':' + (t % 60).toFixed(1).padStart(4, '0');
+const cutGaps = project => {
+  const gaps = []; let at = 0;
+  for (const [start, end] of project.parts) { if (start - at > 0.04) gaps.push([at, start]); at = Math.max(at, end); }
+  if (project.duration - at > 0.04) gaps.push([at, project.duration]);
+  return gaps;
+};
+function showCuts(project) {
+  if (!project.parts || !project.duration) return;
+  if ($('cutVideo').dataset.id !== project.id) { $('cutVideo').dataset.id = project.id; $('cutVideo').src = media(project.id, 'raw'); }
+  const key = project.id + JSON.stringify(project.parts);
+  if ($('cutBar').dataset.key === key) return;
+  $('cutBar').dataset.key = key;
+  const place = (box, start, end) => Object.assign(box.style, {left: start / project.duration * 100 + '%', width: (end - start) / project.duration * 100 + '%'});
+  $('cutBar').querySelectorAll('.kept,.gone').forEach(box => box.remove());
+  for (const [start, end] of project.parts) { const box = make('div', 'kept'); place(box, start, end); $('cutBar').prepend(box); }
+  for (const [start, end] of cutGaps(project)) { const box = make('div', 'gone'); box.title = 'Cut: click to bring it back'; place(box, start, end); box.dataset.start = start; box.dataset.end = end; $('cutBar').prepend(box); }
+  cutPick = null; showPick();
+}
+function showPick() {
+  const project = current, sel = $('cutSel');
+  $('cutButton').hidden = !cutPick;
+  $('cutAll').hidden = !project?.parts || !cutGaps(project).length;
+  if (!cutPick) { sel.hidden = true; $('cutInfo').textContent = 'Drag over the bar to pick a part to cut. Striped parts are cut: click one to bring it back.'; return; }
+  const {start, end, restore} = cutPick;
+  Object.assign(sel.style, {left: start / project.duration * 100 + '%', width: (end - start) / project.duration * 100 + '%'});
+  sel.hidden = false;
+  $('cutButton').textContent = restore ? 'Bring Back' : 'Cut';
+  $('cutInfo').textContent = `${exact(start)} – ${exact(end)} · ${(end - start).toFixed(1)} s`;
+}
+function cutHead() {
+  const video = $('cutVideo'), project = current;
+  if (!project?.parts) return;
+  $('cutHead').style.left = video.currentTime / project.duration * 100 + '%';
+  $('cutBox').classList.toggle('inside', !project.parts.some(([start, end]) => video.currentTime >= start && video.currentTime < end));
+}
+$('cutVideo').ontimeupdate = $('cutVideo').onseeked = cutHead;
+$('cutVideo').onplay = function loop() { cutHead(); if (!$('cutVideo').paused) requestAnimationFrame(loop); };
+{
+  let from = null, fromX = 0, target = null;
+  const at = event => { const box = $('cutBar').getBoundingClientRect(); return Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) * current.duration; };
+  $('cutBar').onpointerdown = event => { from = at(event); fromX = event.clientX; target = event.target; $('cutBar').setPointerCapture(event.pointerId); $('cutVideo').pause(); $('cutVideo').currentTime = from; };
+  $('cutBar').onpointermove = event => {
+    if (from === null || Math.abs(event.clientX - fromX) < 4) return;
+    const t = at(event); cutPick = {start: Math.min(from, t), end: Math.max(from, t)}; $('cutVideo').currentTime = t; showPick();
+  };
+  $('cutBar').onpointerup = event => {
+    if (from !== null && Math.abs(event.clientX - fromX) < 4) cutPick = target.classList.contains('gone') ? {start: Number(target.dataset.start), end: Number(target.dataset.end), restore: true} : null;
+    from = null; showPick();
+  };
+}
+$('cutButton').onclick = () => cutPick && applyCut(cutPick);
+$('cutAll').onclick = () => applyCut({start: 0, end: current.duration, restore: true});
+async function applyCut(pick) {
+  $('cutButton').disabled = $('cutAll').disabled = true;
+  try { await api('project-cut', {id: current.id, ...pick}); cutPick = null; $('renderAgain').classList.add('primary'); $('renderAgain').textContent = 'Render Changes'; }
+  catch (failure) { toast(failure.message); }
+  finally { $('cutButton').disabled = $('cutAll').disabled = false; refresh(); }
+}
+addEventListener('keydown', event => {
+  if (view !== 'project' || shown !== 'cut' || event.target.matches('input,textarea,select')) return;
+  if ((event.key === 'Backspace' || event.key === 'Delete') && cutPick) { event.preventDefault(); applyCut(cutPick); }
+  if (event.key === 'Escape') { cutPick = null; showPick(); }
+});
 function showRaw(project) {
   const list = project.raw || [], key = project.id + list.join();
   $('rawFiles').hidden = !list.length;
