@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {AbsoluteFill, Sequence, Img, Audio, useCurrentFrame, useVideoConfig, delayRender, continueRender} from 'remotion';
 import {Video} from '@remotion/media';
-import {clamp, ease, Clip} from './parts.jsx';
+import {clamp, ease, Clip, speedOf} from './parts.jsx';
 
 // ---- Films: a sequence of scenes (titles, images, slides, figures, recordings) with captions.
 
@@ -52,9 +52,10 @@ export function Recording({recording, box, frames, rate = 1}) {
   const {project} = recording;
   let offset = 0;
   const sequences = project.clips.map((clip, index) => {
-    const duration = Math.max(1, Math.round((clip.end - clip.start) * fps / rate));
+    const speed = speedOf(project, clip) * rate;   // a part's own speed, times the scene's
+    const duration = Math.max(1, Math.round((clip.end - clip.start) * fps / speed));
     const sequence = <Sequence key={index} from={offset} durationInFrames={duration} premountFor={fps}>
-      <Clip {...recording} project={{...project, captions: {enabled: false}}} transcript={[]} clip={clip} box={box} rate={rate}/>
+      <Clip {...recording} project={{...project, captions: {enabled: false}}} transcript={[]} clip={clip} box={box} rate={speed}/>
     </Sequence>;
     offset += duration;
     return sequence;
